@@ -1,0 +1,189 @@
+"""قاعدة البيانات (SQLite): تخزين المصادر والأخبار والأحداث والأدلة وسجل التجارب."""
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+
+from .config import CONFIG
+from .models import Article, Event, Evidence, Source, Stance, Status
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS sources (
+    id TEXT PRIMARY KEY, name TEXT, url TEXT, agency TEXT,
+    category TEXT, cost INTEGER, reliability REAL
+);
+CREATE TABLE IF NOT EXISTS articles (
+    id TEXT PRIMARY KEY, source_id TEXT, agency TEXT, title TEXT, text TEXT,
+    url TEXT, published_at TEXT, category TEXT, keywords TEXT, event_id TEXT
+);
+CREATE TABLE IF NOT EXISTS events (
+    id TEXT PRIMARY KEY, title TEXT, claim TEXT, category TEXT, status TEXT,
+    support_score REAL, independent_sources INTEGER, updated_at TEXT, article_ids TEXT
+);
+CREATE TABLE IF NOT EXISTS evidence (
+    event_id TEXT, article_id TEXT, source_id TEXT, agency TEXT,
+    stance TEXT, snippet TEXT, url TEXT
+);
+CREATE TABLE IF NOT EXISTS fetch_log (
+    run_id INTEGER, source_id TEXT, fetched INTEGER, useful INTEGER
+);
+CREATE TABLE IF NOT EXISTS messages (
+    ts TEXT, performative TEXT, sender TEXT, receiver TEXT, content TEXT
+);
+"""
+
+
+class Database:
+    def __init__(self, path: str | Path | None = None):
+        path = str(path or CONFIG.db_path)
+        if path != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.executescript(SCHEMA)
+
+    # ---------- المصادر ----------
+    def save_source(self, s: Source) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO sources VALUES (?,?,?,?,?,?,?)",
+            (s.id, s.name, s.url, s.agency, s.category, s.cost, s.reliability),
+        )
+        self.conn.commit()
+
+    def get_sources(self) -> list[Source]:
+        rows = self.conn.execute("SELECT * FROM sources ORDER BY id").fetchall()
+        return [Source(**dict(r)) for r in rows]
+
+    def update_reliability(self, source_id: str, value: float) -> None:
+        self.conn.execute("UPDATE sources SET reliability=? WHERE id=?", (value, source_id))
+        self.conn.commit()
+
+    # ---------- الأخبار ----------
+    def has_article(self, article_id: str) -> bool:
+        r = self.conn.execute("SELECT 1 FROM articles WHERE id=?", (article_id,)).fetchone()
+        return r is not None
+
+    def save_article(self, a: Article) -> bool:
+        """يرجّع True لو الخبر جديد، False لو موجود (يمنع تكرار المعالجة)."""
+        if self.has_article(a.id):
+            return False
+        self.conn.execute(
+            "INSERT INTO articles VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (a.id, a.source_id, a.agency, a.title, a.text, a.url,
+             a.published_at, a.category, json.dumps(a.keywords, ensure_ascii=False), a.event_id),
+        )
+        self.conn.commit()
+        return True
+
+    def update_article(self, a: Article) -> None:
+        self.conn.execute(
+            "UPDATE articles SET category=?, keywords=?, event_id=? WHERE id=?",
+            (a.category, json.dumps(a.keywords, ensure_ascii=False), a.event_id, a.id),
+        )
+        self.conn.commit()
+
+    def get_articles(self, only_unprocessed: bool = False) -> list[Article]:
+        sql = "SELECT * FROM articles"
+        if only_unprocessed:
+            sql += " WHERE event_id IS NULL"
+        out = []
+        for r in self.conn.execute(sql + " ORDER BY published_at").fetchall():
+            d = dict(r)
+            d["keywords"] = json.loads(d["keywords"] or "[]")
+            out.append(Article(**d))
+        return out
+
+    # ---------- الأحداث والأدلة ----------
+    def save_event(self, e: Event) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO events VALUES (?,?,?,?,?,?,?,?,?)",
+            (e.id, e.title, e.claim, e.category, e.status.value, e.support_score,
+             e.independent_sources, e.updated_at, json.dumps(e.article_ids)),
+        )
+        self.conn.execute("DELETE FROM evidence WHERE event_id=?", (e.id,))
+        for ev in e.evidence:
+            self.conn.execute(
+                "INSERT INTO evidence VALUES (?,?,?,?,?,?,?)",
+                (e.id, ev.article_id, ev.source_id, ev.agency, ev.stance.value, ev.snippet, ev.url),
+            )
+        self.conn.commit()
+
+    def _row_to_event(self, r: sqlite3.Row) -> Event:
+        d = dict(r)
+        evs = self.conn.execute("SELECT * FROM evidence WHERE event_id=?", (d["id"],)).fetchall()
+        evidence = [
+            Evidence(x["article_id"], x["source_id"], x["agency"],
+                     Stance(x["stance"]), x["snippet"], x["url"])
+            for x in evs
+        ]
+        d["status"] = Status(d["status"])
+        d["article_ids"] = json.loads(d["article_ids"] or "[]")
+        return Event(**d, evidence=evidence)
+
+    def get_event(self, event_id: str) -> Event | None:
+        r = self.conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
+        return self._row_to_event(r) if r else None
+
+    def search_events(self, q: str = "", category: str = "", status: str = "") -> list[Event]:
+        sql, args = "SELECT * FROM events WHERE 1=1", []
+        if q:
+            sql += " AND (title LIKE ? OR claim LIKE ?)"
+            args += [f"%{q}%", f"%{q}%"]
+        if category:
+            sql += " AND category=?"
+            args.append(category)
+        if status:
+            sql += " AND status=?"
+            args.append(status)
+        sql += " ORDER BY updated_at DESC"
+        return [self._row_to_event(r) for r in self.conn.execute(sql, args).fetchall()]
+
+    # ---------- سجل التجارب والرسائل ----------
+    def next_run_id(self) -> int:
+        r = self.conn.execute("SELECT COALESCE(MAX(run_id), 0) + 1 FROM fetch_log").fetchone()
+        return int(r[0])
+
+    def log_fetch(self, run_id: int, source_id: str, fetched: int, useful: int) -> None:
+        self.conn.execute("INSERT INTO fetch_log VALUES (?,?,?,?)", (run_id, source_id, fetched, useful))
+        self.conn.commit()
+
+    def get_fetch_log(self) -> list[dict]:
+        return [dict(r) for r in self.conn.execute("SELECT * FROM fetch_log ORDER BY run_id").fetchall()]
+
+    def log_message(self, ts: str, performative: str, sender: str, receiver: str, content: dict) -> None:
+        self.conn.execute(
+            "INSERT INTO messages VALUES (?,?,?,?,?)",
+            (ts, performative, sender, receiver, json.dumps(content, ensure_ascii=False, default=str)),
+        )
+        self.conn.commit()
+
+    def get_messages(self, limit: int = 100) -> list[dict]:
+        rows = self.conn.execute("SELECT * FROM messages ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def close(self) -> None:
+        self.conn.close()
+
+
+        
+
+def seed_sources(db: Database, path: str | Path | None = None) -> int:
+    """يحمّل المصادر من ملف JSON لأول مرة فقط (ما يمسحش التقييمات اللي اتعلمها النظام)."""
+    data = json.loads(Path(path or CONFIG.sources_file).read_text(encoding="utf-8"))
+    existing = {s.id for s in db.get_sources()}
+    added = 0
+    for item in data:
+        if item["id"] not in existing:
+            db.save_source(Source(**item))
+            added += 1
+    return added
+
+
+
+
+def update_useful(db: Database, run_id: int, source_id: str, useful: int) -> None:
+    """يحدّث عدد الأخبار المفيدة لمصدر في دورة معينة (بعد ما التحقق يخلص)."""
+    db.conn.execute("UPDATE fetch_log SET useful=? WHERE run_id=? AND source_id=?",
+                    (useful, run_id, source_id))
+    db.conn.commit()

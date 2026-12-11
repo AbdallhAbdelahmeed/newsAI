@@ -1,0 +1,12 @@
+[
+  {"id": "s01", "name": "Nile Daily", "url": "demo://s01", "agency": "Nile Media", "category": "general", "cost": 2, "reliability": 0.8},
+  {"id": "s02", "name": "Nile Business", "url": "demo://s02", "agency": "Nile Media", "category": "economy", "cost": 1, "reliability": 0.75},
+  {"id": "s03", "name": "Delta Gazette", "url": "demo://s03", "agency": "Delta Press", "category": "general", "cost": 2, "reliability": 0.7},
+  {"id": "s04", "name": "Delta Sports", "url": "demo://s04", "agency": "Delta Press", "category": "sports", "cost": 1, "reliability": 0.65},
+  {"id": "s05", "name": "Sinai Wire", "url": "demo://s05", "agency": "Sinai Wire", "category": "general", "cost": 3, "reliability": 0.9},
+  {"id": "s06", "name": "Tech Horizon", "url": "demo://s06", "agency": "Horizon Group", "category": "technology", "cost": 1, "reliability": 0.72},
+  {"id": "s07", "name": "Horizon Science", "url": "demo://s07", "agency": "Horizon Group", "category": "science", "cost": 1, "reliability": 0.78},
+  {"id": "s08", "name": "Red Sea Times", "url": "demo://s08", "agency": "Red Sea Co", "category": "general", "cost": 2, "reliability": 0.6},
+  {"id": "s09", "name": "Health Today", "url": "demo://s09", "agency": "Care Media", "category": "health", "cost": 2, "reliability": 0.74},
+  {"id": "s10", "name": "Citizen Reports", "url": "demo://s10", "agency": "Independent", "category": "general", "cost": 1, "reliability": 0.4}
+]

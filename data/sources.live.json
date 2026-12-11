@@ -1,0 +1,119 @@
+[
+  {
+    "id": "l01",
+    "name": "الشروق — الرئيسية",
+    "url": "https://www.shorouknews.com/rss/main",
+    "agency": "الشروق",
+    "category": "general",
+    "cost": 2,
+    "reliability": 0.75
+  },
+  {
+    "id": "l02",
+    "name": "الشروق — مصر",
+    "url": "https://www.shorouknews.com/egypt/rss",
+    "agency": "الشروق",
+    "category": "general",
+    "cost": 1,
+    "reliability": 0.75
+  },
+  {
+    "id": "l03",
+    "name": "الشروق — اقتصاد",
+    "url": "https://www.shorouknews.com/Economy/rss",
+    "agency": "الشروق",
+    "category": "economy",
+    "cost": 1,
+    "reliability": 0.75
+  },
+  {
+    "id": "l04",
+    "name": "الشروق — حوادث",
+    "url": "https://www.shorouknews.com/accidents/rss",
+    "agency": "الشروق",
+    "category": "incidents",
+    "cost": 1,
+    "reliability": 0.75
+  },
+  {
+    "id": "l05",
+    "name": "الشروق — رياضة",
+    "url": "https://www.shorouknews.com/sports/rss",
+    "agency": "الشروق",
+    "category": "sports",
+    "cost": 1,
+    "reliability": 0.75
+  },
+  {
+    "id": "l06",
+    "name": "الشروق — عالم",
+    "url": "https://www.shorouknews.com/Politics/rss",
+    "agency": "الشروق",
+    "category": "world",
+    "cost": 1,
+    "reliability": 0.75
+  },
+  {
+    "id": "l07",
+    "name": "مصراوي — أخبار",
+    "url": "https://www.masrawy.com/rss/feed/25/%D8%A3%D8%AE%D8%A8%D8%A7%D8%B1",
+    "agency": "مصراوي",
+    "category": "general",
+    "cost": 2,
+    "reliability": 0.7
+  },
+  {
+    "id": "l08",
+    "name": "مصراوي — مصر",
+    "url": "https://www.masrawy.com/rss/feed/35/%D9%85%D8%B5%D8%B1",
+    "agency": "مصراوي",
+    "category": "general",
+    "cost": 1,
+    "reliability": 0.7
+  },
+  {
+    "id": "l09",
+    "name": "مصراوي — اقتصاد",
+    "url": "https://www.masrawy.com/rss/feed/206/%D8%A5%D9%82%D8%AA%D8%B5%D8%A7%D8%AF",
+    "agency": "مصراوي",
+    "category": "economy",
+    "cost": 1,
+    "reliability": 0.7
+  },
+  {
+    "id": "l10",
+    "name": "مصراوي — حوادث",
+    "url": "https://www.masrawy.com/rss/feed/205/%D8%AD%D9%88%D8%A7%D8%AF%D8%AB",
+    "agency": "مصراوي",
+    "category": "incidents",
+    "cost": 1,
+    "reliability": 0.7
+  },
+  {
+    "id": "l11",
+    "name": "مصراوي — عرب وعالم",
+    "url": "https://www.masrawy.com/rss/feed/202/%D8%B9%D8%B1%D8%A8%20%D9%88%D8%B9%D8%A7%D9%84%D9%85",
+    "agency": "مصراوي",
+    "category": "world",
+    "cost": 1,
+    "reliability": 0.7
+  },
+  {
+    "id": "l12",
+    "name": "القاهرة 24",
+    "url": "https://www.cairo24.com/rss.aspx",
+    "agency": "القاهرة 24",
+    "category": "general",
+    "cost": 2,
+    "reliability": 0.65
+  },
+  {
+    "id": "l13",
+    "name": "اليوم السابع — عاجل",
+    "url": "https://www.youm7.com/rss/SectionRss?SectionID=65",
+    "agency": "اليوم السابع",
+    "category": "general",
+    "cost": 2,
+    "reliability": 0.7
+  }
+]

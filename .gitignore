@@ -1,0 +1,21 @@
+# بيئة بايثون الافتراضية: كل واحد بيعمل بتاعته (python -m venv .venv)
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# قواعد البيانات وتجارب التقييم: بتتولّد تلقائيًا أول ما تشغّل المشروع
+data/*.db
+data/*.db-journal
+data/experiments/
+
+# الواجهة: node_modules بتتنزل بـ npm install. (frontend/dist عمدًا مش هنا، عشان أي حد يشغّل المشروع بـ Python بس)
+frontend/node_modules/
+
+# ملفات الأدوات والنظام
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.env
