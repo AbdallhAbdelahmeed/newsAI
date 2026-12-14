@@ -32,7 +32,7 @@ class Source:
     agency: str           # الجهة الأم: نسخ نفس الوكالة لا تُحسب مصدرًا مستقلًا
     category: str = "general"
     cost: int = 1         # تكلفة الجلب من هذا المصدر (تُحسب من الميزانية)
-    reliability: float = 0.5   # تقدير الجودة من التاريخ (0 إلى 1)
+    reliability: float = 0.5   # تقدير تحريري مستقل عن نجاح الجلب
 
 
 @dataclass
@@ -47,6 +47,9 @@ class Article:
     category: str = ""
     keywords: list[str] = field(default_factory=list)
     event_id: str | None = None
+    collected_run: int | None = None
+    origin: str = ""
+    ignored: bool = False
 
 
 @dataclass

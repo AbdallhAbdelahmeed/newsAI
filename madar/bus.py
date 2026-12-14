@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Callable
 
 from .database import Database
+from .config import CONFIG
 from .models import Message
 
 Handler = Callable[[Message], dict | None]
@@ -36,5 +37,6 @@ class MessageBus:
 
     def _record(self, msg: Message) -> None:
         self.history.append(msg)
+        del self.history[:-CONFIG.message_history_limit]
         if self.db is not None:
             self.db.log_message(msg.timestamp, msg.performative, msg.sender, msg.receiver, msg.content)

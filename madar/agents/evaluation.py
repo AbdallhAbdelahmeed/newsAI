@@ -19,39 +19,17 @@ from ..demo_data import STORIES, truth
 from ..models import Message, now_iso
 from .base import BaseAgent
 from .coordinator import build_system
-from .source_selector import (
-    baseline_greedy, baseline_random, baseline_top_reliability,
-    estimate_values, total_cost, utility,
-)
 
-STRATEGIES = ["aco", "random", "greedy", "top_reliability"]
+STRATEGIES = ["aco", "aco_alpha_0", "random", "greedy", "top_reliability"]
 STORY_OF = {(s, t): st["id"] for st in STORIES for s, t, _ in st["articles"]}
 
 
-def _history(db: Database) -> dict[str, tuple[int, int]]:
-    agg: dict[str, list[int]] = {}
-    for row in db.get_fetch_log():
-        a = agg.setdefault(row["source_id"], [0, 0])
-        a[0] += row["fetched"]
-        a[1] += row["useful"]
-    return {k: (v[0], v[1]) for k, v in agg.items()}
-
-
-def _baseline_handler(db: Database, name: str):
-    """بيحل محل الـ Source Selector على الـ bus عشان نجرّب baseline بدل ACO."""
+def _baseline_handler(selector, name: str):
+    """Share the same budget, source health and follow-up policy in every trial."""
     def handler(msg: Message) -> dict:
-        budget = msg.content.get("budget") or CONFIG.budget
-        sources = db.get_sources()
-        by_id = {s.id: s for s in sources}
-        est = estimate_values(sources, _history(db))
-        if name == "random":
-            sel = baseline_random(sources, est, budget, msg.content.get("seed") or 0)
-        elif name == "greedy":
-            sel = baseline_greedy(sources, est, budget)
-        else:
-            sel = baseline_top_reliability(sources, est, budget)
-        return {"selected": sel, "cost": total_cost(sel, by_id), "budget": budget,
-                "utility": round(utility(sel, by_id, est), 4)}
+        options = {"alpha": 0} if name == "aco_alpha_0" else {"strategy": name}
+        return selector.select(msg.content["budget"], msg.content["seed"], run_id=msg.content["run_id"],
+                               exclude=msg.content["exclude"], requests=msg.content.get("requests"), **options)
     return handler
 
 
@@ -59,9 +37,11 @@ def _story_status(db: Database) -> dict[str, str]:
     """القصة ← الحالة اللي النظام وصلها (للأحداث اللي اتكونت بس)."""
     by_id = {a.id: a for a in db.get_articles()}
     out = {}
-    for e in db.search_events():
-        a = by_id[e.article_ids[0]]
-        out[STORY_OF[(a.source_id, a.title)]] = e.status.value
+    for e in db.search_events(include_evidence=False):
+        stories = {STORY_OF[(by_id[i].source_id, by_id[i].title)] for i in e.article_ids}
+        for story in stories:
+            # A split or mixed group is a clustering error, never a correct status.
+            out[story] = e.status.value if len(stories) == 1 and story not in out else "clustering_error"
     return out
 
 
@@ -69,7 +49,7 @@ class EvaluationAgent(BaseAgent):
     name = "evaluation"
     agent_type = "learning"
     peas = {
-        "performance": "مقارنة عادلة وقابلة للتكرار، وأرقام فعلية بدون انتقاء للنتايج",
+        "performance": "مقارنة الاختيار مع أثر النمل وبدونه ورصد أخطاء دمج القصص أو تقسيمها",
         "environment": "تسجيل الأخبار التجريبية ونتايج دورات النظام",
         "actuators": "تقرير مقارنة محفوظ مع معاملات التجربة",
         "sensors": "الأحداث والحالات الناتجة والحالة الحقيقية (truth)",
@@ -92,14 +72,16 @@ class EvaluationAgent(BaseAgent):
         system = build_system(Database(":memory:"))
         seed_sources(system["db"])
         if strategy != "aco":
-            system["bus"].register("source_selector", _baseline_handler(system["db"], strategy))
+            system["bus"].register("source_selector", _baseline_handler(system["selector"], strategy))
         for c in range(cycles):
             system["coordinator"].run_cycle(seed=seed * 10 + c)
         status, tr = _story_status(system["db"]), truth()
+        count = len(system["db"].get_articles())
+        system["db"].close()
         return {
             "coverage": len(status) / len(tr),
             "correct": sum(1 for sid, st in status.items() if tr[sid] == st) / len(tr),
-            "articles": len(system["db"].get_articles()),
+            "articles": count,
         }
 
     def compare_strategies(self, cycles_list=(2, 3, 4, 5), seeds: int = 5) -> dict:
@@ -108,7 +90,7 @@ class EvaluationAgent(BaseAgent):
         for cycles in cycles_list:
             row = {}
             for strat in STRATEGIES:
-                n = seeds if strat in ("aco", "random") else 1
+                n = seeds if strat in ("aco", "aco_alpha_0", "random") else 1
                 trials = [self._trial(strat, s, cycles) for s in range(n)]
                 row[strat] = {k: round(statistics.mean(t[k] for t in trials), 3)
                               for k in ("coverage", "correct", "articles")}
@@ -123,6 +105,7 @@ class EvaluationAgent(BaseAgent):
         system["nlp"].process()
         system["verification"].verify()
         status, tr = _story_status(system["db"]), truth()
+        system["db"].close()
         confusion: dict[str, dict[str, int]] = {}
         for sid, expected in tr.items():
             got = status.get(sid, "missing")

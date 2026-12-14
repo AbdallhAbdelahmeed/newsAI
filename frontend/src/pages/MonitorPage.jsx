@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, useApi } from "../api";
 import { useApp } from "../AppContext";
+import { CollectionPanel } from "../Collection";
 import { ErrorBox, KV, Loading } from "../components";
 
 function Evaluation() {
@@ -49,17 +50,25 @@ function Evaluation() {
   );
 }
 
+const resultNames = {
+  success: "وصلت أخبار", empty: "قناة فارغة", failed: "فشل الاتصال", invalid: "محتوى غير صالح",
+  rejected: "عناصر ناقصة", unknown: "سجل سابق", untested: "لم تُجرّب",
+};
+const pct = n => `${(n * 100).toFixed(1)}٪`;
+
 export default function MonitorPage() {
-  const { refreshKey, bump, showToast } = useApp();
+  const { refreshKey, showToast, collection } = useApp();
   const agents = useApi("/api/agents", [refreshKey]);
   const sources = useApi("/api/sources", [refreshKey]);
   const messages = useApi("/api/messages?limit=30", [refreshKey]);
 
   async function reset() {
     if (!window.confirm("هيتمسح كل الأخبار والأحداث وسجل الجلب. متأكد؟")) return;
-    await api("/api/reset", { method: "POST" });
-    showToast("تم المسح");
-    bump();
+    try {
+      await api("/api/reset", { method: "POST" });
+      showToast("تم المسح");
+      await collection.sync();
+    } catch (e) { showToast(e.message, true); }
   }
 
   const failed = agents.error || sources.error || messages.error;
@@ -69,6 +78,7 @@ export default function MonitorPage() {
   return (
     <>
       <h1>المراقبة</h1>
+      <CollectionPanel />
       <h2>الـ Agents ({agents.data.length})</h2>
       <div className="cols">
         {agents.data.map((a) => (
@@ -81,17 +91,29 @@ export default function MonitorPage() {
       </div>
 
       <h2>المصادر وتاريخ الجلب</h2>
-      <section className="panel">
-        <table>
+      <p className="muted small">
+        الموثوقية تقدير تحريري للأدلة. درجة الجلب تجمع فرصة وصول أخبار قابلة للقراءة ونسبة الأخبار المفيدة،
+        مع تقدير مبدئي للقنوات الجديدة. تُحتسب المحاولة الفارغة منفصلة عن فشل الاتصال.
+      </p>
+      <section className="panel table-wrap">
+        <table className="feeds">
           <thead>
-            <tr><th>المصدر</th><th>الوكالة</th><th>القسم</th><th>التكلفة</th><th>الموثوقية</th><th>جُلب</th><th>مفيد</th></tr>
+            <tr><th>المصدر</th><th>التكلفة</th><th>الموثوقية</th><th>المحاولات</th>
+              <th>المقروء / المفيد</th><th>الإتاحة</th><th>العائد</th><th>الدرجة</th><th>آخر محاولة</th></tr>
           </thead>
           <tbody>
             {sources.data.map((s) => (
               <tr key={s.id}>
-                <td>{s.name}</td><td>{s.agency}</td><td>{s.category}</td>
-                <td className="num">{s.cost}</td><td className="num">{s.reliability}</td>
-                <td className="num">{s.fetched}</td><td className="num">{s.useful}</td>
+                <td>{s.name}<div className="muted small">{s.agency} · {s.category}</div></td>
+                <td className="num">{s.cost}</td><td className="num">{pct(s.reliability)}</td>
+                <td className="num">{s.attempts}</td><td className="num">{s.fetched} / {s.useful}</td>
+                <td className="num">{pct(s.availability)}</td><td className="num">{pct(s.usefulness)}</td>
+                <td className="num"><b>{pct(s.score)}</b></td>
+                <td className={s.paused || s.last_error ? "issue" : ""}>
+                  {resultNames[s.last_status] || s.last_status}
+                  {s.retry_at && <div>{s.paused ? `معلّقة حتى الدورة ${s.retry_at}` : "بانتظار إعادة التجربة"}</div>}
+                  {s.last_error && <details><summary>عرض السبب</summary><bdi>{s.last_error}</bdi></details>}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -99,7 +121,7 @@ export default function MonitorPage() {
       </section>
 
       <h2>سجل رسائل الـ Agents (KQML) — آخر {messages.data.length}</h2>
-      <section className="panel">
+      <section className="panel table-wrap">
         <table className="log">
           <tbody>
             {messages.data.length === 0 && <tr><td className="muted">لا رسائل بعد. شغّل دورة جلب.</td></tr>}
@@ -107,7 +129,7 @@ export default function MonitorPage() {
               <tr key={i}>
                 <td><span className="perf">{m.performative}</span></td>
                 <td>{m.sender} → {m.receiver}</td>
-                <td>{JSON.stringify(m.content).slice(0, 90)}</td>
+                <td><details><summary>{JSON.stringify(m.content).slice(0, 76)}</summary>{JSON.stringify(m.content)}</details></td>
               </tr>
             ))}
           </tbody>
@@ -119,7 +141,8 @@ export default function MonitorPage() {
 
       <h2>إدارة</h2>
       <section className="panel">
-        <button className="btn danger" onClick={reset}>مسح الأخبار والأحداث (للبدء من جديد)</button>
+        {(collection.status?.running || collection.status?.enabled) && <p>أوقف الجدول وانتظر انتهاء الجلب قبل المسح.</p>}
+        <button className="btn danger" disabled={collection.status?.running || collection.status?.enabled} onClick={reset}>مسح الأخبار والأحداث (للبدء من جديد)</button>
       </section>
     </>
   );

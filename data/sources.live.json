@@ -110,10 +110,163 @@
   {
     "id": "l13",
     "name": "اليوم السابع — عاجل",
-    "url": "https://www.youm7.com/rss/SectionRss?SectionID=65",
+    "url": "https://www.youm7.com/rss/SectionRss?SectionID=203",
     "agency": "اليوم السابع",
     "category": "general",
     "cost": 2,
     "reliability": 0.7
+  },
+  {
+    "id": "l14",
+    "name": "بي بي سي عربي",
+    "url": "https://feeds.bbci.co.uk/arabic/rss.xml",
+    "agency": "بي بي سي عربي",
+    "category": "world",
+    "cost": 2,
+    "reliability": 0.5
+  },
+  {
+    "id": "l15",
+    "name": "دويتشه فيله",
+    "url": "https://rss.dw.com/rdf/rss-ar-all",
+    "agency": "دويتشه فيله",
+    "category": "world",
+    "cost": 2,
+    "reliability": 0.5
+  },
+  {
+    "id": "l16",
+    "name": "فرانس 24",
+    "url": "https://www.france24.com/ar/rss",
+    "agency": "فرانس 24",
+    "category": "world",
+    "cost": 2,
+    "reliability": 0.5
+  },
+  {
+    "id": "l17",
+    "name": "يورونيوز",
+    "url": "https://arabic.euronews.com/rss",
+    "agency": "يورونيوز",
+    "category": "world",
+    "cost": 2,
+    "reliability": 0.5
+  },
+  {
+    "id": "l18",
+    "name": "سكاي نيوز عربية",
+    "url": "https://www.skynewsarabia.com/rss",
+    "agency": "سكاي نيوز عربية",
+    "category": "general",
+    "cost": 2,
+    "reliability": 0.5
+  },
+  {
+    "id": "l19",
+    "name": "هسبريس",
+    "url": "https://www.hespress.com/feed",
+    "agency": "هسبريس",
+    "category": "general",
+    "cost": 2,
+    "reliability": 0.5
+  },
+  {
+    "id": "l20",
+    "name": "RT عربي",
+    "url": "https://arabic.rt.com/rss/",
+    "agency": "RT عربي",
+    "category": "world",
+    "cost": 2,
+    "reliability": 0.5
+  },
+  {
+    "id": "l21",
+    "name": "الوئام",
+    "url": "https://www.alweeam.com.sa/feed/",
+    "agency": "الوئام",
+    "category": "general",
+    "cost": 2,
+    "reliability": 0.5
+  },
+  {
+    "id": "l22",
+    "name": "النهار",
+    "url": "https://www.annahar.com/rss",
+    "agency": "النهار",
+    "category": "general",
+    "cost": 2,
+    "reliability": 0.5
+  },
+  {
+    "id": "l23",
+    "name": "البوابة التقنية",
+    "url": "https://aitnews.com/feed/",
+    "agency": "البوابة التقنية",
+    "category": "technology",
+    "cost": 2,
+    "reliability": 0.5
+  },
+  {
+    "id": "l24",
+    "name": "عالم التقنية",
+    "url": "https://www.tech-wd.com/wd/feed/",
+    "agency": "عالم التقنية",
+    "category": "technology",
+    "cost": 2,
+    "reliability": 0.5
+  },
+  {
+    "id": "l25",
+    "name": "تليجراف مصر",
+    "url": "https://www.egypttelegraph.com/rss.xml",
+    "agency": "تليجراف مصر",
+    "category": "general",
+    "cost": 2,
+    "reliability": 0.5
+  },
+  {
+    "id": "l26",
+    "name": "تليجراف مصر — اقتصاد",
+    "url": "https://www.egypttelegraph.com/rss/section/4.xml",
+    "agency": "تليجراف مصر",
+    "category": "economy",
+    "cost": 1,
+    "reliability": 0.5
+  },
+  {
+    "id": "l27",
+    "name": "تليجراف مصر — رياضة",
+    "url": "https://www.egypttelegraph.com/rss/section/9.xml",
+    "agency": "تليجراف مصر",
+    "category": "sports",
+    "cost": 1,
+    "reliability": 0.5
+  },
+  {
+    "id": "l28",
+    "name": "الشروق — تكنولوجيا",
+    "url": "https://www.shorouknews.com/variety/Internet-Comm/rss",
+    "agency": "الشروق",
+    "category": "technology",
+    "cost": 1,
+    "reliability": 0.75
+  },
+  {
+    "id": "l29",
+    "name": "الشروق — علوم",
+    "url": "https://www.shorouknews.com/variety/sciences/rss",
+    "agency": "الشروق",
+    "category": "science",
+    "cost": 1,
+    "reliability": 0.75
+  },
+  {
+    "id": "l30",
+    "name": "الشروق — صحة",
+    "url": "https://www.shorouknews.com/variety/health/rss",
+    "agency": "الشروق",
+    "category": "health",
+    "cost": 1,
+    "reliability": 0.75
   }
 ]

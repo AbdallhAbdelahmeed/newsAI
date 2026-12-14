@@ -8,6 +8,8 @@ __pycache__/
 # قواعد البيانات وتجارب التقييم: بتتولّد تلقائيًا أول ما تشغّل المشروع
 data/*.db
 data/*.db-journal
+data/*.db-wal
+data/*.db-shm
 data/experiments/
 
 # الواجهة: node_modules بتتنزل بـ npm install. (frontend/dist عمدًا مش هنا، عشان أي حد يشغّل المشروع بـ Python بس)
