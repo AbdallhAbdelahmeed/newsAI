@@ -5,7 +5,7 @@ export async function api(path, options) {
   const res = await fetch(path, options);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.detail || res.statusText);
+    throw new Error(Array.isArray(body.detail) ? "تحقق من نطاق القيم المدخلة." : body.detail || res.statusText);
   }
   return res.json();
 }

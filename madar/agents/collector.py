@@ -3,24 +3,27 @@
 نوعين من الـ fetchers:
   - DemoFetcher: لو الرابط بيبدأ بـ demo://  (أخبار تجريبية من demo_data.py)
   - RSSFetcher : لو الرابط http/https (RSS أو Atom حقيقي)
-للتحويل لمصادر حقيقية: غيّر url في data/sources.json لرابط RSS حقيقي.
+لتشغيل المصادر الحية استخدم python run.py --live.
 """
 from __future__ import annotations
-import re
-import urllib.error
-import urllib.request
+
 import hashlib
 import re
+import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from http.cookiejar import CookieJar
 from html import unescape
 from html.entities import name2codepoint
+from urllib.parse import urljoin, urlsplit, urlunsplit
+
 from ..config import CONFIG
 from ..database import Database
-from ..database import Database
 from ..demo_data import articles_for_source
-from ..models import Article, Message, Source
+from ..models import Article, Message, Source, now_iso
 from .base import BaseAgent
 
 TAG_RE = re.compile(r"<[^>]+>")
@@ -28,6 +31,24 @@ TAG_RE = re.compile(r"<[^>]+>")
 
 def clean_html(s: str) -> str:
     return re.sub(r"\s+", " ", unescape(TAG_RE.sub(" ", s or ""))).strip()
+
+
+def canonical_url(url: str) -> str:
+    parts = urlsplit(url.strip())
+    query = "&".join(q for q in parts.query.split("&")
+                     if not q.lower().startswith(("utm_", "fbclid=", "gclid=")))
+    return urlunsplit(parts._replace(query=query, fragment=""))
+
+
+def publication_time(raw: str) -> str | None:
+    for parser in (parsedate_to_datetime, datetime.fromisoformat):
+        try:
+            value = parser(raw.strip())
+            if value.tzinfo is not None:
+                return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+        except (ValueError, TypeError, OverflowError):
+            continue
+    return None
 
 
 def make_id(url: str) -> str:
@@ -71,15 +92,26 @@ def _items_from_tree(root) -> list[dict]:
         fields = {c.tag.split("}")[-1]: c for c in it}
         title = clean_html(fields["title"].text) if "title" in fields else ""
         body = ""
-        for key in ("description", "summary", "content", "encoded"):
-            if key in fields and fields[key].text:
-                body = clean_html(fields[key].text)
-                break
+        for key in ("encoded", "content", "description", "summary"):
+            if key in fields:
+                body = clean_html(" ".join(fields[key].itertext()))
+                if body:
+                    break
         link = ""
-        if "link" in fields:
-            link = (fields["link"].text or fields["link"].get("href") or "").strip()
+        for child in it:
+            if child.tag.split("}")[-1] == "link" and child.get("rel", "alternate") == "alternate":
+                link = (child.text or child.get("href") or "").strip()
+                if link:
+                    break
         if title and link:
-            items.append({"title": title, "text": body or title, "url": link})
+            item = {"title": title, "text": body or title, "url": link}
+            date = next((fields[k].text for k in ("pubDate", "published", "date", "updated")
+                         if k in fields and fields[k].text), "")
+            if published := publication_time(date):
+                item["published_at"] = published
+            if "source" in fields and fields["source"].text:
+                item["origin"] = clean_html(fields["source"].text)
+            items.append(item)
     return items
 
 
@@ -92,7 +124,8 @@ def _items_by_regex(text: str) -> list[dict]:
     for m in re.finditer(r"<(item|entry)\b[^>]*>(.*?)</\1>", text, re.S | re.I):
         block = m.group(2)
         title = clean_html(field(block, "title"))
-        body = clean_html(field(block, "description") or field(block, "summary") or field(block, "content"))
+        body = clean_html(field(block, "content:encoded") or field(block, "content")
+                          or field(block, "description") or field(block, "summary"))
         link = field(block, "link").strip()
         if not link:
             h = re.search(r'<link\b[^>]*href=["\']([^"\']+)["\']', block, re.I)
@@ -102,15 +135,29 @@ def _items_by_regex(text: str) -> list[dict]:
     return items
 
 
+class FeedError(ValueError):
+    def __init__(self, status, detail):
+        self.status = status
+        super().__init__(detail)
+
+
 def parse_feed(content: bytes) -> list[dict]:
     """يقرأ RSS 2.0 أو Atom ويرجّع [{title, text, url}]. بيتحمّل أخطاء الـ feeds الحقيقية الشائعة."""
     text = CTRL_RE.sub("", _decode(content))
     text = DECL_RE.sub("", text)
     try:
         root = ET.fromstring(_fix_entities(text).encode("utf-8"))
-        return _items_from_tree(root)
-    except ET.ParseError:
-        return _items_by_regex(text)
+        if root.tag.split("}")[-1].lower() not in {"rss", "rdf", "feed"}:
+            raise FeedError("invalid", "المحتوى الوارد ليس RSS أو Atom")
+        items = _items_from_tree(root)
+        if not items and any(el.tag.split("}")[-1] in ("item", "entry") for el in root.iter()):
+            raise FeedError("rejected", "عناصر ناقصة العنوان أو الرابط")
+        return items
+    except ET.ParseError as exc:
+        items = _items_by_regex(text)
+        if not items:
+            raise FeedError("invalid", "تعذرت قراءة ملف XML") from exc
+        return items
 
 
 class DemoFetcher:
@@ -139,7 +186,7 @@ class RSSFetcher:
         if not RSSFetcher._trust_ready:
             use_system_trust_store()
             RSSFetcher._trust_ready = True
-                    # بعض المواقع (زي اليوم السابع) بتحوّل الطلب وتحط cookie وتتوقع نشوفها، وإلا بتدخّلنا في تحويلات لا نهائية
+        # بعض المواقع (زي اليوم السابع) بتحوّل الطلب وتحط cookie وتتوقع نشوفها، وإلا بتدخّلنا في تحويلات لا نهائية
         self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(CookieJar()))
 
     def fetch(self, source: Source) -> list[dict]:
@@ -164,7 +211,7 @@ class CollectorAgent(BaseAgent):
     peas = {
         "performance": "عدد الأخبار الجديدة المفيدة المجلوبة بدون تكرار وداخل الميزانية",
         "environment": "المصادر (RSS أو بيانات تجريبية) وقاعدة البيانات",
-        "actuators": "حفظ الأخبار الجديدة وتسجيل نتيجة كل جلب في fetch_log",
+        "actuators": "حفظ الأخبار والتصحيحات وتسجيل المدة والنتيجة والسبب لكل محاولة",
         "sensors": "محتوى الـ feed والرابط (لاكتشاف المكرر)",
     }
     odesda = {
@@ -188,29 +235,55 @@ class CollectorAgent(BaseAgent):
         run_id = run_id or self.db.next_run_id()
         by_id = {s.id: s for s in self.db.get_sources()}
         per_source: dict[str, dict] = {}
-        new_ids: list[str] = []
-        for sid in source_ids:
+        new_ids, updated_ids = [], []
+        for sid in dict.fromkeys(source_ids):
             source = by_id.get(sid)
             if source is None:
                 per_source[sid] = {"fetched": 0, "new": 0, "error": "unknown source"}
                 continue
+            start = time.monotonic()
+            error = None
             try:
                 items = self._fetcher(source).fetch(source)
-            except Exception as exc:                      # مصدر واقع ما يوقفش الدورة
-                per_source[sid] = {"fetched": 0, "new": 0, "error": str(exc)}
-                self.db.log_fetch(run_id, sid, 0, 0)
-                continue
-            new = 0
+                status = "success" if items else "empty"
+            except Exception as exc:
+                items = []
+                status = exc.status if isinstance(exc, FeedError) else "failed"
+                error = str(exc)[:300] or type(exc).__name__
+            elapsed_ms = round((time.monotonic() - start) * 1000)
+            new = updated = rejected = 0
             for item in items:
-                art = Article(id=make_id(item["url"]), source_id=source.id, agency=source.agency,
-                              title=item["title"], text=item["text"], url=item["url"],
-                              category=source.category)
-                if self.db.save_article(art):
+                try:
+                    if not item.get("title") or not item.get("url"):
+                        raise ValueError("missing article title or URL")
+                    url = canonical_url(urljoin(source.url, item["url"]))
+                    if not source.url.startswith("demo://"):
+                        parsed = urlsplit(url)
+                        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+                            raise ValueError("unsupported feed link")
+                except ValueError:
+                    rejected += 1
+                    continue
+                art = Article(id=make_id(url), source_id=sid, agency=source.agency,
+                              title=item["title"], text=item["text"], url=url,
+                              category=source.category, collected_run=run_id,
+                              origin=item.get("origin", ""), published_at=item.get("published_at") or now_iso())
+                change = self.db.ingest(art)
+                if change == "new":
                     new += 1
                     new_ids.append(art.id)
-            per_source[sid] = {"fetched": len(items), "new": new, "error": None}
-            self.db.log_fetch(run_id, sid, len(items), new)
-        return {"run_id": run_id, "per_source": per_source, "new_articles": new_ids}
+                elif change == "updated":
+                    updated += 1
+                    updated_ids.append(art.id)
+            if items and rejected == len(items):
+                status, error = "rejected", "تعذر استخدام روابط العناصر أو عناوينها"
+            fetched = len(items) - rejected
+            per_source[sid] = {"fetched": fetched, "new": new, "updated": updated, "rejected": rejected,
+                               "status": status, "error": error, "elapsed_ms": elapsed_ms}
+            self.db.log_fetch(run_id, sid, fetched, 0, status=status, error=error,
+                              elapsed_ms=elapsed_ms, new_count=new, updated_count=updated)
+        return {"run_id": run_id, "per_source": per_source, "new_articles": new_ids,
+                "updated_articles": updated_ids}
 
     def handle(self, msg: Message) -> dict | None:
         if msg.content.get("task") == "collect":

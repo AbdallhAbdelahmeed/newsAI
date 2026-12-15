@@ -149,3 +149,28 @@ details { margin: 6px 0; } summary { cursor: pointer; color: var(--link); }
   .bar { grid-template-columns: 90px 1fr 50px; }
   .stat { padding: 6px 12px; } .stat b { font-size: 1.9rem; }
 }
+.auto-link { display: inline-flex; align-items: center; gap: 7px; }
+.auto-link.on { background: var(--ok-bg); color: var(--ok); }
+.auto-link.on .ico { color: currentColor; }
+.collection-title { display: flex; align-items: center; gap: 12px; }
+.collection-title h2 { margin: 0; }
+.collection { margin-top: 12px; }
+.collection p { margin: 8px 0; }
+.collection .controls { gap: 14px; margin-block: 16px; }
+.collection-times { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px,1fr)); gap: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+.collection-times span { display: block; font-size: .78rem; color: var(--muted); }
+.collection-times b { font-weight: 600; font-size: .88rem; }
+.issue { color: var(--bad); }
+.table-wrap { overflow-x: auto; }
+.feeds th { white-space: nowrap; }
+.feeds td:first-child { min-width: 120px; }
+.feeds td:last-child { min-width: 125px; max-width: 240px; overflow-wrap: anywhere; }
+.log td:last-child { overflow-wrap: anywhere; }
+@media (max-width: 600px) {
+  .topright { gap: 8px; }
+  .topright .btn { padding-inline: 10px; }
+  .cols { grid-template-columns: minmax(0, 1fr); }
+  .collection .controls label { flex: 1; }
+  .collection .controls input { width: 100%; min-width: 80px; }
+  .panel { padding: 14px; overflow-x: auto; }
+}

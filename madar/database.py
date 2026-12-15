@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 
 from .config import CONFIG
-from .models import Article, Event, Evidence, Source, Stance, Status
+from .models import Article, Event, Evidence, Source, Stance, Status, now_iso
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sources (
@@ -28,6 +29,19 @@ CREATE TABLE IF NOT EXISTS evidence (
 CREATE TABLE IF NOT EXISTS fetch_log (
     run_id INTEGER, source_id TEXT, fetched INTEGER, useful INTEGER
 );
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY, started_at TEXT, finished_at TEXT, state TEXT,
+    trigger TEXT, budget INTEGER, summary TEXT
+);
+CREATE TABLE IF NOT EXISTS collection_settings (
+    id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER, interval_minutes INTEGER, budget INTEGER
+);
+CREATE TABLE IF NOT EXISTS article_versions (
+    article_id TEXT, title TEXT, text TEXT, replaced_at TEXT
+);
+CREATE INDEX IF NOT EXISTS fetch_by_run ON fetch_log(run_id);
+CREATE INDEX IF NOT EXISTS fetch_by_source ON fetch_log(source_id, run_id);
+CREATE INDEX IF NOT EXISTS evidence_by_event ON evidence(event_id);
 CREATE TABLE IF NOT EXISTS messages (
     ts TEXT, performative TEXT, sender TEXT, receiver TEXT, content TEXT
 );
@@ -39,9 +53,44 @@ class Database:
         path = str(path or CONFIG.db_path)
         if path != ":memory:":
             Path(path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(path, check_same_thread=False)
+        self.path = path
+        self.conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
+        if path != ":memory:":
+            self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.executescript(SCHEMA)
+        # ترقية قواعد الإصدارات السابقة مع الاحتفاظ بالسجل القديم.
+        with self.atomic():
+            for table, columns in {
+                "fetch_log": {"status": "TEXT DEFAULT 'unknown'", "error": "TEXT",
+                              "elapsed_ms": "INTEGER", "new_count": "INTEGER", "updated_count": "INTEGER"},
+                "articles": {"collected_run": "INTEGER", "origin": "TEXT DEFAULT ''",
+                             "ignored": "INTEGER DEFAULT 0"},
+            }.items():
+                existing = {r["name"] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+                for name, sql_type in columns.items():
+                    if name not in existing:
+                        self.conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
+
+    @contextmanager
+    def atomic(self):
+        """A savepoint also works for agents used outside a coordinator cycle."""
+        self.conn.execute("SAVEPOINT madar")
+        try:
+            yield
+            self.conn.execute("RELEASE madar")
+        except BaseException:
+            self.conn.execute("ROLLBACK TO madar")
+            self.conn.execute("RELEASE madar")
+            raise
+
+    def reader(self):
+        """A second connection sees the last complete cycle during network I/O."""
+        if self.path == ":memory:":
+            return self
+        reader = Database(self.path)
+        reader.conn.execute("PRAGMA query_only=ON")
+        return reader
 
     # ---------- المصادر ----------
     def save_source(self, s: Source) -> None:
@@ -49,7 +98,6 @@ class Database:
             "INSERT OR REPLACE INTO sources VALUES (?,?,?,?,?,?,?)",
             (s.id, s.name, s.url, s.agency, s.category, s.cost, s.reliability),
         )
-        self.conn.commit()
 
     def get_sources(self) -> list[Source]:
         rows = self.conn.execute("SELECT * FROM sources ORDER BY id").fetchall()
@@ -57,7 +105,6 @@ class Database:
 
     def update_reliability(self, source_id: str, value: float) -> None:
         self.conn.execute("UPDATE sources SET reliability=? WHERE id=?", (value, source_id))
-        self.conn.commit()
 
     # ---------- الأخبار ----------
     def has_article(self, article_id: str) -> bool:
@@ -69,24 +116,43 @@ class Database:
         if self.has_article(a.id):
             return False
         self.conn.execute(
-            "INSERT INTO articles VALUES (?,?,?,?,?,?,?,?,?,?)",
+            """INSERT INTO articles
+               (id,source_id,agency,title,text,url,published_at,category,keywords,event_id,collected_run,origin,ignored)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (a.id, a.source_id, a.agency, a.title, a.text, a.url,
-             a.published_at, a.category, json.dumps(a.keywords, ensure_ascii=False), a.event_id),
+             a.published_at, a.category, json.dumps(a.keywords, ensure_ascii=False), a.event_id,
+             a.collected_run, a.origin, a.ignored),
         )
-        self.conn.commit()
         return True
+
+    def ingest(self, a: Article) -> str:
+        """Only a change from the original feed can revise an existing article."""
+        old = self.conn.execute("SELECT * FROM articles WHERE id=?", (a.id,)).fetchone()
+        if not old:
+            self.save_article(a)
+            return "new"
+        if (old["source_id"] != a.source_id or
+                (old["title"], old["text"], old["origin"]) == (a.title, a.text, a.origin)):
+            return "duplicate"
+        with self.atomic():
+            self.conn.execute("INSERT INTO article_versions VALUES (?,?,?,?)",
+                              (a.id, old["title"], old["text"], now_iso()))
+            self.conn.execute(
+                """UPDATE articles SET title=?, text=?, origin=?, category=?, keywords='[]',
+                   event_id=NULL, ignored=0, collected_run=? WHERE id=?""",
+                (a.title, a.text, a.origin, a.category, a.collected_run, a.id))
+        return "updated"
 
     def update_article(self, a: Article) -> None:
         self.conn.execute(
-            "UPDATE articles SET category=?, keywords=?, event_id=? WHERE id=?",
-            (a.category, json.dumps(a.keywords, ensure_ascii=False), a.event_id, a.id),
+            "UPDATE articles SET category=?, keywords=?, event_id=?, ignored=? WHERE id=?",
+            (a.category, json.dumps(a.keywords, ensure_ascii=False), a.event_id, a.ignored, a.id),
         )
-        self.conn.commit()
 
     def get_articles(self, only_unprocessed: bool = False) -> list[Article]:
         sql = "SELECT * FROM articles"
         if only_unprocessed:
-            sql += " WHERE event_id IS NULL"
+            sql += " WHERE event_id IS NULL AND ignored=0"
         out = []
         for r in self.conn.execute(sql + " ORDER BY published_at").fetchall():
             d = dict(r)
@@ -95,7 +161,15 @@ class Database:
         return out
 
     # ---------- الأحداث والأدلة ----------
+    def delete_event(self, event_id: str) -> None:
+        self.conn.execute("DELETE FROM evidence WHERE event_id=?", (event_id,))
+        self.conn.execute("DELETE FROM events WHERE id=?", (event_id,))
+
     def save_event(self, e: Event) -> None:
+        with self.atomic():
+            self._save_event(e)
+
+    def _save_event(self, e: Event) -> None:
         self.conn.execute(
             "INSERT OR REPLACE INTO events VALUES (?,?,?,?,?,?,?,?,?)",
             (e.id, e.title, e.claim, e.category, e.status.value, e.support_score,
@@ -107,11 +181,11 @@ class Database:
                 "INSERT INTO evidence VALUES (?,?,?,?,?,?,?)",
                 (e.id, ev.article_id, ev.source_id, ev.agency, ev.stance.value, ev.snippet, ev.url),
             )
-        self.conn.commit()
 
-    def _row_to_event(self, r: sqlite3.Row) -> Event:
+    def _row_to_event(self, r: sqlite3.Row, include_evidence=True) -> Event:
         d = dict(r)
-        evs = self.conn.execute("SELECT * FROM evidence WHERE event_id=?", (d["id"],)).fetchall()
+        evs = (self.conn.execute("SELECT * FROM evidence WHERE event_id=?", (d["id"],)).fetchall()
+               if include_evidence else [])
         evidence = [
             Evidence(x["article_id"], x["source_id"], x["agency"],
                      Stance(x["stance"]), x["snippet"], x["url"])
@@ -125,7 +199,8 @@ class Database:
         r = self.conn.execute("SELECT * FROM events WHERE id=?", (event_id,)).fetchone()
         return self._row_to_event(r) if r else None
 
-    def search_events(self, q: str = "", category: str = "", status: str = "") -> list[Event]:
+    def search_events(self, q: str = "", category: str = "", status: str = "", *,
+                      include_evidence=True) -> list[Event]:
         sql, args = "SELECT * FROM events WHERE 1=1", []
         if q:
             sql += " AND (title LIKE ? OR claim LIKE ?)"
@@ -137,16 +212,55 @@ class Database:
             sql += " AND status=?"
             args.append(status)
         sql += " ORDER BY updated_at DESC"
-        return [self._row_to_event(r) for r in self.conn.execute(sql, args).fetchall()]
+        return [self._row_to_event(r, include_evidence) for r in self.conn.execute(sql, args).fetchall()]
 
     # ---------- سجل التجارب والرسائل ----------
     def next_run_id(self) -> int:
-        r = self.conn.execute("SELECT COALESCE(MAX(run_id), 0) + 1 FROM fetch_log").fetchone()
-        return int(r[0])
+        row = self.conn.execute("""
+            SELECT MAX(COALESCE((SELECT MAX(id) FROM runs),0),
+                       COALESCE((SELECT MAX(run_id) FROM fetch_log),0)) + 1""").fetchone()
+        return int(row[0])
 
-    def log_fetch(self, run_id: int, source_id: str, fetched: int, useful: int) -> None:
-        self.conn.execute("INSERT INTO fetch_log VALUES (?,?,?,?)", (run_id, source_id, fetched, useful))
-        self.conn.commit()
+    def start_run(self, budget: int, trigger: str) -> int:
+        run_id = self.next_run_id()
+        self.conn.execute("INSERT INTO runs(id,started_at,state,trigger,budget) VALUES(?,?,?,?,?)",
+                          (run_id, now_iso(), "running", trigger, budget))
+        return run_id
+
+    def finish_run(self, run_id: int, state: str, summary: dict) -> None:
+        self.conn.execute("UPDATE runs SET finished_at=?,state=?,summary=? WHERE id=?",
+                          (now_iso(), state, json.dumps(summary, ensure_ascii=False), run_id))
+
+    def latest_run(self) -> dict | None:
+        row = self.conn.execute("SELECT * FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+        if row:
+            return {**dict(row), "summary": json.loads(row["summary"] or "{}")}
+
+    def log_fetch(self, run_id: int, source_id: str, fetched: int, useful: int, *,
+                  status: str = "unknown", error: str | None = None, elapsed_ms: int = 0,
+                  new_count: int = 0, updated_count: int = 0) -> None:
+        self.conn.execute("""INSERT INTO fetch_log
+            (run_id,source_id,fetched,useful,status,error,elapsed_ms,new_count,updated_count)
+            VALUES (?,?,?,?,?,?,?,?,?)""",
+            (run_id, source_id, fetched, useful, status, error, elapsed_ms, new_count, updated_count))
+
+    def feed_summary(self):
+        """Aggregate the log in SQLite, including only the current streak of each outcome."""
+        return self.conn.execute("""
+            WITH attempts AS (
+                SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY source_id ORDER BY run_id DESC, rowid DESC) AS n
+                FROM fetch_log
+            )
+            SELECT source_id, COUNT(*) AS attempts, SUM(fetched>0) AS readable,
+                   SUM(fetched) AS fetched, SUM(useful) AS useful,
+                   COALESCE(MIN(CASE WHEN status NOT IN ('failed','invalid','rejected')
+                                     THEN n-1 END), COUNT(*)) AS failures,
+                   COALESCE(MIN(CASE WHEN status!='empty' THEN n-1 END), COUNT(*)) AS empty,
+                   MAX(run_id) AS last_run, MAX(CASE WHEN n=1 THEN status END) AS last_status,
+                   MAX(CASE WHEN n=1 THEN error END) AS last_error,
+                   MAX(CASE WHEN n=1 THEN elapsed_ms END) AS elapsed_ms
+            FROM attempts GROUP BY source_id""")
 
     def get_fetch_log(self) -> list[dict]:
         return [dict(r) for r in self.conn.execute("SELECT * FROM fetch_log ORDER BY run_id").fetchall()]
@@ -156,34 +270,35 @@ class Database:
             "INSERT INTO messages VALUES (?,?,?,?,?)",
             (ts, performative, sender, receiver, json.dumps(content, ensure_ascii=False, default=str)),
         )
-        self.conn.commit()
 
     def get_messages(self, limit: int = 100) -> list[dict]:
-        rows = self.conn.execute("SELECT * FROM messages ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
+        rows = self.conn.execute("SELECT * FROM messages ORDER BY rowid DESC LIMIT ?", (limit,)).fetchall()
         return [dict(r) for r in rows]
 
     def close(self) -> None:
         self.conn.close()
 
 
-        
-
 def seed_sources(db: Database, path: str | Path | None = None) -> int:
-    """يحمّل المصادر من ملف JSON لأول مرة فقط (ما يمسحش التقييمات اللي اتعلمها النظام)."""
+    """Refresh feed metadata without replacing an existing editorial rating."""
     data = json.loads(Path(path or CONFIG.sources_file).read_text(encoding="utf-8"))
-    existing = {s.id for s in db.get_sources()}
+    existing = {s.id: s for s in db.get_sources()}
     added = 0
-    for item in data:
-        if item["id"] not in existing:
-            db.save_source(Source(**item))
-            added += 1
+    with db.atomic():
+        for item in data:
+            source = Source(**item)
+            if source.cost <= 0:
+                raise ValueError("Source cost must be positive")
+            old = existing.get(source.id)
+            if old:
+                source.reliability = old.reliability
+            else:
+                added += 1
+            if source != old:
+                db.save_source(source)
     return added
 
 
-
-
 def update_useful(db: Database, run_id: int, source_id: str, useful: int) -> None:
-    """يحدّث عدد الأخبار المفيدة لمصدر في دورة معينة (بعد ما التحقق يخلص)."""
-    db.conn.execute("UPDATE fetch_log SET useful=? WHERE run_id=? AND source_id=?",
+    db.conn.execute("UPDATE fetch_log SET useful=MIN(?,fetched) WHERE run_id=? AND source_id=?",
                     (useful, run_id, source_id))
-    db.conn.commit()

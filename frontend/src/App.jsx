@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { HashRouter, Link, Route, Routes, useLocation } from "react-router-dom";
 import { api, useApi } from "./api";
 import { AppContext, useApp } from "./AppContext";
+import { useCollection } from "./Collection";
 import EventsPage from "./pages/EventsPage.jsx";
 import EventPage from "./pages/EventPage.jsx";
 import AcoPage from "./pages/AcoPage.jsx";
@@ -55,7 +56,7 @@ function Sidebar() {
 
 function Topbar({ busy, runCycle, live }) {
   const { pathname } = useLocation();
-  const { theme, toggleTheme } = useApp();
+  const { theme, toggleTheme, collection } = useApp();
   const page = pathname.startsWith("/event") ? "تفاصيل الحدث"
     : pathname.startsWith("/aco") ? "تجربة ACO"
     : pathname.startsWith("/monitor") ? "المراقبة"
@@ -70,6 +71,12 @@ function Topbar({ busy, runCycle, live }) {
         <button className="btn iconbtn" onClick={toggleTheme} aria-label="تبديل الوضع الداكن" title={theme === "dark" ? "الوضع الفاتح" : "الوضع الداكن"}>
           {theme === "dark" ? "☀" : "☾"}
         </button>
+        <Link to="/monitor" className={`btn auto-link ${collection.status?.enabled ? "on" : ""}`}>
+          <svg className="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+            <path d="M21 12a9 9 0 1 1-3-6.7L21 8m0-6v6h-6M12 7v5l3 2"/>
+          </svg>
+          {collection.status?.enabled ? `تلقائي كل ${collection.status.interval_minutes} د` : "الجلب التلقائي"}
+        </Link>
         <button className="btn primary" onClick={runCycle} disabled={busy}>
           {busy ? "جارٍ الجلب…" : "تشغيل دورة جلب"}
         </button>
@@ -108,12 +115,14 @@ export default function App() {
   }, []);
   const bump = useCallback(() => setRefreshKey((k) => k + 1), []);
 
+  const collection = useCollection(bump);
+
   async function runCycle() {
     setBusy(true);
     try {
       const r = await api("/api/cycle", { method: "POST" });
       showToast(`دورة ${r.run_id}: ${r.new_articles} خبر جديد · ${r.events_touched} حدث تحدّث`);
-      bump();
+      await collection.sync();
     } catch (e) {
       showToast(e.message, true);
     }
@@ -121,12 +130,12 @@ export default function App() {
   }
 
   return (
-    <AppContext.Provider value={{ refreshKey, bump, showToast, saved, toggleSaved, theme, toggleTheme }}>
+    <AppContext.Provider value={{ refreshKey, bump, showToast, saved, toggleSaved, theme, toggleTheme, collection, live }}>
       <HashRouter>
         <div className="shell">
           <Sidebar />
           <div className="content">
-            <Topbar busy={busy} runCycle={runCycle} live={live} />
+            <Topbar busy={busy || collection.status?.running} runCycle={runCycle} live={live} />
             <main>
               <Routes>
                 <Route path="/" element={<EventsPage />} />

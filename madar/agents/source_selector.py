@@ -6,8 +6,8 @@
 """
 from __future__ import annotations
 
-import itertools
 import random
+from dataclasses import dataclass, replace
 
 from ..config import CONFIG, Config
 from ..database import Database
@@ -23,14 +23,51 @@ TAU_MIN, TAU_MAX = 0.1, 5.0  # حدود الـ pheromone (MAX-MIN) لمنع ال
 # ------------------------------------------------------------------
 # دوال التقييم (بتستخدمها ACO والـ baselines والـ Evaluation Agent بنفس الشكل)
 # ------------------------------------------------------------------
-def estimate_values(sources: list[Source], history: dict[str, tuple[int, int]]) -> dict[str, float]:
-    """تقدير قيمة كل مصدر من التاريخ فقط: (useful + prior) / (fetched + strength).
-    من غير تاريخ بيرجع لتقدير reliability المبدئي."""
-    est = {}
-    for s in sources:
-        fetched, useful = history.get(s.id, (0, 0))
-        est[s.id] = (useful + PRIOR_STRENGTH * s.reliability) / (fetched + PRIOR_STRENGTH)
-    return est
+@dataclass
+class FeedHistory:
+    attempts: int = 0
+    readable: int = 0
+    fetched: int = 0
+    useful: int = 0
+    failures: int = 0
+    empty: int = 0
+    last_run: int = 0
+    last_status: str = "untested"
+    last_error: str | None = None
+    elapsed_ms: int | None = None
+
+    @property
+    def availability(self):
+        # Probability of receiving readable items, including valid but empty feeds.
+        return (self.readable + 1) / (self.attempts + 2)
+
+    @property
+    def usefulness(self):
+        return (self.useful + PRIOR_STRENGTH / 2) / (self.fetched + PRIOR_STRENGTH)
+
+    @property
+    def score(self):
+        return self.availability * self.usefulness
+
+    @property
+    def retry_at(self):
+        if max(self.failures, self.empty) >= CONFIG.failure_limit:
+            return self.last_run + CONFIG.cooldown_cycles + 1
+        return 0
+
+
+def feed_history(db: Database) -> dict[str, FeedHistory]:
+    stats = {}
+    for row in db.feed_summary():
+        fields = dict(row)
+        sid = fields.pop("source_id")
+        stats[sid] = FeedHistory(**fields)
+    return stats
+
+
+def estimate_values(sources: list[Source], history: dict[str, FeedHistory]) -> dict[str, float]:
+    """Editorial reliability is reserved for evidence. Unseen feeds start at 0.25."""
+    return {s.id: history.get(s.id, FeedHistory()).score for s in sources}
 
 
 def utility(selected: list[str], by_id: dict[str, Source], est: dict[str, float]) -> float:
@@ -61,7 +98,7 @@ class ACOSelector:
     def __init__(self, cfg: Config = CONFIG):
         self.cfg = cfg
 
-    def run(self, sources: list[Source], history: dict[str, tuple[int, int]],
+    def run(self, sources: list[Source], history: dict[str, FeedHistory],
             budget: int | None = None, seed: int | None = None) -> dict:
         cfg = self.cfg
         budget = cfg.budget if budget is None else budget
@@ -113,15 +150,22 @@ class ACOSelector:
         sel: list[str] = []
         remaining = budget
         candidates = [s for s in sources if s.cost <= remaining]
+        agency_best, categories = {}, set()
         while candidates:
-            base_u = utility(sel, by_id, est)
             weights = []
             for s in candidates:
-                gain = max(utility(sel + [s.id], by_id, est) - base_u, 1e-6)
-                eta = gain / s.cost                      # الـ heuristic: مكسب لكل وحدة تكلفة
+                # Exact marginal gain of utility(), without sorting each candidate set.
+                value = est[s.id]
+                previous = agency_best.get(s.agency, 0)
+                gain = value - (1 - AGENCY_REPEAT_FACTOR) * min(previous, value)
+                if s.category not in categories:
+                    gain += CATEGORY_BONUS
+                eta = max(gain, 1e-6) / s.cost
                 weights.append((tau[s.id] ** cfg.alpha) * (eta ** cfg.beta))
             chosen = rng.choices(candidates, weights=weights, k=1)[0]
             sel.append(chosen.id)
+            categories.add(chosen.category)
+            agency_best[chosen.agency] = max(agency_best.get(chosen.agency, 0), est[chosen.id])
             remaining -= chosen.cost
             candidates = [c for c in candidates if c.id != chosen.id and c.cost <= remaining]
         return sel
@@ -151,21 +195,31 @@ def baseline_greedy(sources, est, budget) -> list[str]:
 
 
 def baseline_top_reliability(sources, est, budget) -> list[str]:
-    """أعلى قيمة بغض النظر عن التكلفة."""
-    return _fill(sorted(sources, key=lambda s: (-est[s.id], s.id)), budget)
+    """اختيار مرجعي بالموثوقية التحريرية فقط."""
+    return _fill(sorted(sources, key=lambda s: (-s.reliability, s.id)), budget)
 
 
-def optimal(sources, est, budget, by_id=None) -> tuple[list[str], float]:
-    """الحل الأمثل بالتجربة الكاملة (brute force) — للمقارنة فقط، مناسب لعدد مصادر صغير."""
+def optimal(sources, est, budget, by_id=None) -> tuple[list[str], float | None]:
+    """Bound exact comparison, even when called outside the API."""
+    candidates = [s for s in sources if s.cost <= budget]
+    if len(candidates) >= CONFIG.max_exact_subsets.bit_length():
+        return [], None
     by_id = by_id or {s.id: s for s in sources}
     best, best_u = [], 0.0
-    for r in range(1, len(sources) + 1):
-        for combo in itertools.combinations(sources, r):
-            if sum(s.cost for s in combo) <= budget:
-                ids = [s.id for s in combo]
-                u = utility(ids, by_id, est)
-                if u > best_u:
-                    best, best_u = sorted(ids), u
+
+    def search(start, remaining, ids):
+        nonlocal best, best_u
+        for i in range(start, len(candidates)):
+            s = candidates[i]
+            if s.cost > remaining:
+                continue
+            selection = ids + [s.id]
+            u = utility(selection, by_id, est)
+            if u > best_u:
+                best, best_u = sorted(selection), u
+            search(i + 1, remaining - s.cost, selection)
+
+    search(0, budget, [])
     return best, best_u
 
 
@@ -179,7 +233,7 @@ class SourceSelectorAgent(BaseAgent):
         "performance": "جودة مجموعة المصادر المختارة (قيمة متوقعة عالية، استقلالية، تنوع) داخل الميزانية",
         "environment": "قائمة المصادر + تاريخ الجلب السابق",
         "actuators": "إرسال قائمة المصادر المختارة للـ Coordinator",
-        "sensors": "بيانات المصادر (تكلفة، وكالة، قسم) وسجل الجلب fetch_log",
+        "sensors": "الإتاحة والعائد وسجل الأعطال ومحاولات التعافي وطلبات استكمال الأدلة",
     }
     odesda = {
         "observable": "جزئي: الجودة الحقيقية للمصدر مجهولة قبل الجلب (تقدير من التاريخ)",
@@ -194,18 +248,69 @@ class SourceSelectorAgent(BaseAgent):
         super().__init__(bus, db)
         self.aco = ACOSelector(cfg)
 
-    def history(self) -> dict[str, tuple[int, int]]:
-        agg: dict[str, list[int]] = {}
-        for row in self.db.get_fetch_log():
-            a = agg.setdefault(row["source_id"], [0, 0])
-            a[0] += row["fetched"]
-            a[1] += row["useful"]
-        return {k: (v[0], v[1]) for k, v in agg.items()}
+    def history(self) -> dict[str, FeedHistory]:
+        return feed_history(self.db)
 
-    def select(self, budget: int | None = None, seed: int | None = None) -> dict:
-        return self.aco.run(self.db.get_sources(), self.history(), budget, seed)
+    def eligible(self, run_id, history):
+        return [s for s in self.db.get_sources()
+                if history.get(s.id, FeedHistory()).retry_at <= run_id]
+
+    def select(self, budget=None, seed=None, *, run_id=None, exclude=(), requests=None,
+               strategy="aco", alpha=None, beta=None, probe=True, history=None) -> dict:
+        cfg = self.aco.cfg
+        budget = cfg.budget if budget is None else budget
+        if history is None:
+            history = self.history()
+        sources = [s for s in self.eligible(run_id or self.db.next_run_id(), history)
+                   if s.id not in exclude]
+        if requests is not None:
+            # A follow-up must be from a new origin and cover a relevant section.
+            sources = [s for s in sources if any(
+                s.agency not in req["agencies"] and s.category in ("general", req["category"])
+                for req in requests)]
+        by_id = {s.id: s for s in sources}
+        est = estimate_values(sources, history)
+        # Force at most one affordable recovery trial per cycle, oldest first.
+        due = [s for s in sources if s.cost <= budget and s.id in history and history[s.id].retry_at]
+        trial = None
+        if due and probe and requests is None:
+            trial = min(due, key=lambda s: (history[s.id].last_run, s.id))
+        # Avoid starving expensive, untested feeds when cheap feeds fill every budget.
+        explore = None
+        if probe and history and not trial:
+            untested = [s for s in sources if s.cost <= budget and s.id not in history]
+            if untested:
+                explore = min(untested, key=lambda s: (-s.cost, s.id))
+        if probe:
+            sources = [s for s in sources if s not in due and s != explore]
+        fixed = trial or explore
+        remaining = budget - (fixed.cost if fixed else 0)
+        if strategy == "aco":
+            if alpha is not None or beta is not None:
+                cfg = replace(cfg, alpha=cfg.alpha if alpha is None else alpha,
+                              beta=cfg.beta if beta is None else beta)
+            engine = self.aco if cfg is self.aco.cfg else ACOSelector(cfg)
+            result = engine.run(sources, history, remaining, seed)
+        else:
+            if strategy == "random":
+                selected = baseline_random(sources, est, remaining, seed)
+            elif strategy == "greedy":
+                selected = baseline_greedy(sources, est, remaining)
+            elif strategy == "top_reliability":
+                selected = baseline_top_reliability(sources, est, remaining)
+            else:
+                raise ValueError("unknown strategy")
+            result = {"selected": selected}
+        selected = sorted(result["selected"] + ([fixed.id] if fixed else []))
+        result.update(selected=selected, budget=budget, cost=total_cost(selected, by_id),
+                      utility=round(utility(selected, by_id, est), 4), probe=trial.id if trial else None,
+                      exploration=explore.id if explore else None)
+        return result
 
     def handle(self, msg: Message) -> dict | None:
         if msg.content.get("task") == "select-sources":
-            return self.select(msg.content.get("budget"), msg.content.get("seed"))
+            c = msg.content
+            return self.select(c.get("budget"), c.get("seed"), run_id=c.get("run_id"),
+                               exclude=c.get("exclude", ()), requests=c.get("requests"),
+                               strategy=c.get("strategy", "aco"))
         return {"error": f"unknown task: {msg.content.get('task')}"}
